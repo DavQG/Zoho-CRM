@@ -1,0 +1,119 @@
+void automation.Agrega_Suscripcion_CAC(String nombre_cuenta, String email_cuenta, String dispositivo, String modo_datafono, Int id)
+{
+	cuenta = zoho.crm.getRecordById("Accounts", id, "zoho_modules");
+	inicio_contrato = cuenta.get("Inicio_de_Contrato");
+	afiliado = cuenta.get("Afiliado");
+
+	notemap = Map();
+	notemap.put("Parent_Id", id);
+	notemap.put("$se_module", "Accounts");
+	notemap.put("Note_Title", "Función Suscripción CAC");
+
+	// Mensajes de auditoría para evitar "null *Iteración Finalizada*"
+	texto_resultado = "No se encontró cliente con coincidencia de nombre y email.";
+	encontrado = false;
+	suscripcion_creada = false;
+	iteracion_encontrada = "N/A";
+
+	// Normalización para comparaciones robustas
+	nombre_cuenta_norm = ifnull(nombre_cuenta, "").trim().toLowerCase();
+	email_cuenta_norm = ifnull(email_cuenta, "").trim().toLowerCase();
+
+	if(nombre_cuenta_norm == "" || email_cuenta_norm == "")
+	{
+		texto_resultado = "Parámetros incompletos: nombre_cuenta o email_cuenta vacíos.";
+	}
+	else
+	{
+		pagina = 1;
+		max_paginas = 500; // Límite de seguridad
+		continuar = true;
+
+		while(continuar)
+		{
+			if(pagina > max_paginas)
+			{
+				texto_resultado = "Se alcanzó el límite de páginas sin encontrar cliente (" + max_paginas + ").";
+				break;
+			}
+
+			lista_clientes_resp = zoho.billing.getList("Customers", 669302896, 200, pagina, "zoho_subs_from_crm").toJSONList();
+			clientes = lista_clientes_resp.getJSON("customers");
+
+			if(isNull(clientes) || clientes.isEmpty())
+			{
+				continuar = false;
+				if(!encontrado)
+				{
+					texto_resultado = "No se encontraron más clientes en Billing. Última página revisada: " + pagina + ".";
+				}
+				break;
+			}
+
+			for each cliente in clientes
+			{
+				if(cliente.containKey("customer_name") && cliente.containKey("cf_email"))
+				{
+					nombre_cliente_norm = ifnull(cliente.getJSON("customer_name"), "").toString().trim().toLowerCase();
+					email_cliente_norm = ifnull(cliente.getJSON("cf_email"), "").toString().trim().toLowerCase();
+
+					if(nombre_cliente_norm == nombre_cuenta_norm && email_cliente_norm == email_cuenta_norm)
+					{
+						encontrado = true;
+						iteracion_encontrada = pagina.toString();
+
+						customer_id = cliente.getJSON("customer_id").toString();
+						codigo_plan = "00021CD";
+
+						plan = Map();
+						plan.put("plan_code", codigo_plan);
+						plan.put("price", "0");
+						plan.put("quantity", "1");
+
+						subscrip = Map();
+						subscrip.put("customer_id", customer_id);
+						subscrip.put("auto_collect", false);
+						subscrip.put("plan", plan);
+						subscrip.put("reference_id", afiliado);
+
+						CustomFields = List();
+						CustomField = Map();
+						CustomField.put("label", "Fecha de activación");
+						CustomField.put("value", inicio_contrato);
+						CustomFields.add(CustomField);
+						subscrip.put("custom_fields", CustomFields);
+
+						response = zoho.billing.create("Subscriptions", "669302896", subscrip, "zoho_subs_from_crm");
+						info response;
+
+						if(response.containKey("subscription") || response.containKey("code") && response.get("code") == 0)
+						{
+							suscripcion_creada = true;
+							texto_resultado = "Cliente encontrado en página " + iteracion_encontrada + ". Suscripción creada correctamente. Disp de cobro: " + dispositivo + ", Tiene datáfono: " + modo_datafono;
+						}
+						else
+						{
+							texto_resultado = "Cliente encontrado en página " + iteracion_encontrada + ", pero Billing devolvió error al crear suscripción: " + response.toString();
+						}
+
+						continuar = false;
+						break;
+					}
+				}
+			}
+
+			if(continuar)
+			{
+				pagina = pagina + 1;
+			}
+		}
+
+		if(!encontrado)
+		{
+			texto_resultado = "No hubo match de nombre/email después de revisar páginas de Billing.";
+		}
+	}
+
+	notemap.put("Note_Content", texto_resultado + " *Iteración Finalizada*");
+	info zoho.crm.createRecord("Notes", notemap);
+}
